@@ -764,33 +764,97 @@ elif selected_menu == MENU_LIST[3]:
         if up_spf is not None:
             df_s_in = pd.read_excel(io.BytesIO(up_spf.getvalue()), dtype=str).fillna("")
             cols_s = list(df_s_in.columns)
+            cols_opt = ["(Kosong / Default)"] + cols_s
 
-            def idx_s(cands):
+            def idx_req(cands):
                 for c in cols_s:
                     if any(k in c.lower() for k in cands):
                         return cols_s.index(c)
                 return 0
 
+            def idx_opt(cands):
+                for c in cols_s:
+                    if any(k in c.lower() for k in cands):
+                        return cols_opt.index(c)
+                return 0
+
             sc1, sc2, sc3, sc4, sc5 = st.columns(5)
-            s_code = sc1.selectbox("Kode Material (opsional)", cols_s, index=idx_s(["material code", "code", "material"]))
-            s_short = sc2.selectbox("Short Description", cols_s, index=idx_s(["short", "description"]))
-            s_long = sc3.selectbox("Long Description", cols_s, index=idx_s(["long", "po text"]))
-            s_uom = sc4.selectbox("UoM", cols_s, index=idx_s(["uom", "unit"]))
-            s_cat = sc5.selectbox("Part / Category / Noun", cols_s, index=idx_s(["noun", "part", "category"]))
+            s_code = sc1.selectbox("Kode Material (opsional)", cols_opt, index=idx_opt(["material code", "code"]))
+            s_short = sc2.selectbox("Short Description", cols_s, index=idx_req(["short", "description"]))
+            s_long = sc3.selectbox("Long Description", cols_s, index=idx_req(["long", "po text"]))
+            s_uom = sc4.selectbox("UoM (opsional)", cols_opt, index=idx_opt(["uom", "unit"]))
+            s_cat = sc5.selectbox("Part / Category (opsional)", cols_opt, index=idx_opt(["noun", "part", "category"]))
+
+            # Tombol AI untuk menstandarkan file Excel yang baru diupload
+            up_sig = f"{up_spf.name}_{len(df_s_in)}"
+            if st.session_state.get("spf_up_sig") != up_sig:
+                st.session_state["spf_up_sig"] = up_sig
+                st.session_state["spf_up_ai_map"] = {}
+
+            c_up_ai1, c_up_ai2 = st.columns([1.8, 2.2])
+            if c_up_ai1.button(
+                "✨ Standarkan Short & Long Text dengan AI",
+                type="primary",
+                use_container_width=True,
+                disabled=not (use_ai and api_key),
+            ):
+                eq_ctx = f"{spf_eqpt} | {spf_model} | Mfr: {spf_mfr}"
+                with st.spinner(f"🤖 AI sedang menstandarkan {len(df_s_in)} item dari Excel..."):
+                    try:
+                        payload_up = []
+                        for i, r in df_s_in.iterrows():
+                            s_in = str(r[s_short]).strip()
+                            l_in = str(r[s_long]).strip()
+                            p_in = "" if s_cat == "(Kosong / Default)" else str(r[s_cat]).strip()
+                            if s_in or l_in:
+                                payload_up.append({
+                                    "row_index": int(i),
+                                    "part_no": p_in,
+                                    "short": s_in,
+                                    "long": l_in,
+                                })
+                        st.session_state["spf_up_ai_map"] = core.recommend_spf_batch(
+                            api_key=api_key,
+                            model=model,
+                            items=payload_up,
+                            eq_info=eq_ctx,
+                        )
+                        st.success("Selesai! Short & Long Text telah distandarkan oleh AI.")
+                    except Exception as err:
+                        st.error(f"Gagal memanggil Gemini: {err}")
+
+            if not (use_ai and api_key):
+                c_up_ai2.caption("💡 Aktifkan Gemini API Key di sidebar kiri untuk menstandarkan teks secara otomatis.")
+
+            ai_map_up = st.session_state.get("spf_up_ai_map", {})
 
             for i, r in df_s_in.iterrows():
                 raw_s = str(r[s_short]).strip()
                 raw_l = str(r[s_long]).strip()
-                short_40 = core.make_short_40(raw_s, raw_l, limit=40)
+                if not raw_s and not raw_l:
+                    continue
+
+                if int(i) in ai_map_up:
+                    rec_s, rec_l, _note = ai_map_up[int(i)]
+                    short_40 = core.make_short_40(rec_s, rec_l, limit=40)
+                    long_final = rec_l
+                else:
+                    short_40 = core.make_short_40(raw_s, raw_l, limit=40)
+                    long_final = raw_l or raw_s
+
+                uom_val = "EA" if s_uom == "(Kosong / Default)" else (str(r[s_uom]).strip().upper() or "EA")
+                cat_val = "" if s_cat == "(Kosong / Default)" else str(r[s_cat]).strip()
+                code_val = "" if s_code == "(Kosong / Default)" else str(r[s_code]).strip()
+
                 spf_base_rows.append({
-                    "No.": i + 1,
+                    "No.": len(spf_base_rows) + 1,
                     "Plant": default_plant,
                     "LEN": len(short_40),
                     "Short Description": short_40,
-                    "Long Description": raw_l or raw_s,
+                    "Long Description": long_final,
                     "Criticality": "D",
-                    "Part / Category": str(r[s_cat]).strip(),
-                    "UoM": str(r[s_uom]).strip().upper() or "EA",
+                    "Part / Category": cat_val,
+                    "UoM": uom_val,
                     "Qty Per Eqpt": "1",
                     "Qty Total": "1",
                     "Est. Annual Usage": "0",
@@ -802,7 +866,7 @@ elif selected_menu == MENU_LIST[3]:
                     "Val. Class": "4200",
                     "Certificate": def_cert.strip(),
                     "Lead Time": "6 WEEK",
-                    "Material Code": str(r[s_code]).strip(),
+                    "Material Code": code_val,
                 })
 
     # --- OPSI 3: INPUT MANUAL VERSI EXCEL (GRID + AUTO REKOMENDASI AI BATCH) ---
