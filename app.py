@@ -1,10 +1,10 @@
 """app.py - SEARAH Sistem Cataloging & Stock Proposal Form (SPF)
 
 Menu Utama:
-  0. Menu Awal (Beranda & Status Sistem)
-  1. Output Template 1 (Source_Data_Upload)
-  2. Output Template 2 (Extracted_Data / Atribut)
-  3. Generate SPF (Stock Proposal Form)
+0. Menu Awal (Beranda & Status Sistem)
+1. Output Template 1 (Source_Data_Upload)
+2. Output Template 2 (Extracted_Data / Atribut)
+3. Generate SPF (Stock Proposal Form)
 """
 from __future__ import annotations
 
@@ -54,26 +54,27 @@ def cached_master(raw: bytes):
 def cached_labeled(raw: bytes):
     return pd.read_excel(io.BytesIO(raw), dtype=str).fillna("")
 
+
 @st.cache_data(show_spinner=False)
 def cached_mat_groups(raw: bytes) -> tuple[list[str], list[str]]:
-  df_mg = pd.read_excel(io.BytesIO(raw), header=None, dtype=str).fillna("")
-  # Lewati baris pertama jika ternyata berupa header teks
-  if not df_mg.empty and df_mg.iloc[0, 0].strip().lower() in (
-      "code",
-      "kode",
-      "material group",
-      "matl group",
-  ):
-    df_mg = df_mg.iloc[1:]
-  options = []
-  codes = []
-  for _, r in df_mg.iterrows():
-    c = str(r[0]).strip().upper()
-    d = str(r[1]).strip() if len(r) > 1 else ""
-    if c:
-      codes.append(c)
-      options.append(f"{c} - {d}" if d else c)
-  return options, codes
+    df_mg = pd.read_excel(io.BytesIO(raw), header=None, dtype=str).fillna("")
+    if not df_mg.empty and df_mg.iloc[0, 0].strip().lower() in (
+        "code",
+        "kode",
+        "material group",
+        "matl group",
+    ):
+        df_mg = df_mg.iloc[1:]
+    options = []
+    codes = []
+    for _, r in df_mg.iterrows():
+        c = str(r[0]).strip().upper()
+        d = str(r[1]).strip() if len(r) > 1 else ""
+        if c:
+            codes.append(c)
+            options.append(f"{c} - {d}" if d else c)
+    return options, codes
+
 
 def apply_edits(base: pd.DataFrame, edits: dict) -> pd.DataFrame:
     current = base.copy()
@@ -100,6 +101,37 @@ def to_template1(current: pd.DataFrame) -> pd.DataFrame:
         "long": current["Long"],
         "uom": current["Uom"],
     })
+
+
+def create_empty_excel_spf_df(
+    n_rows: int = 10,
+    default_plant: str = "ID05",
+    def_mat_type: str = "",
+    def_cert: str = "COC/COO (2,1)",
+) -> pd.DataFrame:
+    rows = []
+    for _ in range(n_rows):
+        rows.append({
+            "Plant": default_plant,
+            "Part / Category": "",
+            "Short Description": "",
+            "Long Description": "",
+            "Catatan AI": "",
+            "UoM": "EA",
+            "Criticality": "D",
+            "Qty Per Eqpt": "1",
+            "Qty Total": "1",
+            "Reorder Level": "1",
+            "Max Level": "2",
+            "Est. Unit Price (IDR)": "0",
+            "Material Type": def_mat_type.strip().upper(),
+            "Val. Class": "4200",
+            "Certificate": def_cert.strip(),
+            "Lead Time": "6 WEEK",
+            "Material Code": "",
+            "_ai_sig": "",
+        })
+    return pd.DataFrame(rows)
 
 
 # ------------------------------------------------------------------
@@ -541,12 +573,10 @@ elif selected_menu == MENU_LIST[3]:
         "dengan perhitungan panjang Short Text 40 karakter SAP otomatis."
     )
 
-    # Muat daftar Material Type / Group dari file lokal (2.179 item)
     mg_path = find_local(lambda fn: "material group" in fn and fn.endswith(".xlsx"))
     mg_raw = open(mg_path, "rb").read() if mg_path else None
     mg_options, mg_codes = cached_mat_groups(mg_raw) if mg_raw else ([], [])
 
-    # Daftar SAP Valuation Class sesuai master SAP
     VAL_CLASS_OPTIONS = [
         "1210 - Spec.complex fixed assets",
         "4010 - Automotive",
@@ -589,7 +619,7 @@ elif selected_menu == MENU_LIST[3]:
     VAL_CLASS_CODES = [x.split(" - ")[0] for x in VAL_CLASS_OPTIONS]
     CRIT_OPTIONS = ["D", "E", "V"]
 
-    # Inisialisasi Session State untuk Input Manual SPF
+    # Inisialisasi Session State untuk Input Manual Form & Excel Grid
     if "spf_manual_list" not in st.session_state:
         st.session_state["spf_manual_list"] = []
     if "spf_in_short" not in st.session_state:
@@ -600,6 +630,10 @@ elif selected_menu == MENU_LIST[3]:
         st.session_state["spf_ai_suggestion"] = None
     if "spf_last_checked" not in st.session_state:
         st.session_state["spf_last_checked"] = ("", "", "")
+    if "spf_excel_grid" not in st.session_state:
+        st.session_state["spf_excel_grid"] = create_empty_excel_spf_df(10)
+    if "spf_grid_ver" not in st.session_state:
+        st.session_state["spf_grid_ver"] = 0
 
     local_spf_tpl = find_local(
         lambda fn: ("spf_template" in fn or ("spf" in fn and fn.endswith(".xlsx")))
@@ -667,15 +701,15 @@ elif selected_menu == MENU_LIST[3]:
         spf_approved_scm = s7.text_input("Approved By (Sr. Manager SCM)", placeholder="Nama / Kode Sr. Manager SCM")
 
     st.subheader("2. Sumber Data Material")
-    c_src1, c_src2, c_src3 = st.columns([2.1, 1.5, 1.0])
+    c_src1, c_src2, c_src3 = st.columns([2.4, 1.3, 0.9])
     src_spf = c_src1.radio(
         "Pilih Sumber Item:",
         [
             "Gunakan hasil katalogisasi sesi ini (Menu 1)",
             "Upload file Excel daftar material / Template 1 (.xlsx)",
-            "✍️ Input Manual (Auto-Rekomendasi AI)",
+            "📊 Input Manual Versi Excel (Grid + Auto-AI)",
+            "✍️ Input Manual Form Satuan (Auto-AI)",
         ],
-        horizontal=True,
     )
     if mg_options:
         def_mat_sel = c_src2.selectbox(
@@ -771,7 +805,186 @@ elif selected_menu == MENU_LIST[3]:
                     "Material Code": str(r[s_code]).strip(),
                 })
 
-    # --- OPSI 3: INPUT MANUAL + REKOMENDASI AI OTOMATIS ---
+    # --- OPSI 3: INPUT MANUAL VERSI EXCEL (GRID + AUTO REKOMENDASI AI BATCH) ---
+    elif src_spf.startswith("📊 Input Manual Versi Excel"):
+        st.markdown("---")
+        st.markdown("#### 📊 Input Manual Versi Excel (Paste / Ketik Daftar Material & Parameter MRP)")
+        st.caption(
+            "Ketik atau copy-paste daftar material langsung dari Excel ke kolom **Short Description** / **Long Description** "
+            "lalu lengkapi atribut MRP (`Criticality`, `Qty`, `Reorder Level`, `Max Level`, `Material Type`, `Val. Class`). "
+            "Deskripsi distandarkan otomatis secara massal oleh AI."
+        )
+
+        g_ctrl1, g_ctrl2, g_ctrl3, g_ctrl4 = st.columns([1.6, 1.4, 1.0, 1.0])
+        auto_ai_grid = g_ctrl1.checkbox(
+            "⚡ Auto-Rekomendasi AI saat deskripsi diisi",
+            value=bool(use_ai and api_key),
+            disabled=not (use_ai and api_key),
+        )
+        run_ai_btn = g_ctrl2.button(
+            "✨ Jalankan Rekomendasi AI pada Tabel",
+            type="primary",
+            use_container_width=True,
+            disabled=not (use_ai and api_key),
+        )
+        if g_ctrl3.button("➕ Tambah 5 Baris", use_container_width=True):
+            extra_df = create_empty_excel_spf_df(5, default_plant, def_mat_type, def_cert)
+            st.session_state["spf_excel_grid"] = pd.concat(
+                [st.session_state["spf_excel_grid"], extra_df], ignore_index=True
+            )
+            st.session_state["spf_grid_ver"] += 1
+            st.rerun()
+        if g_ctrl4.button("🗑️ Bersihkan Tabel", use_container_width=True):
+            st.session_state["spf_excel_grid"] = create_empty_excel_spf_df(10, default_plant, def_mat_type, def_cert)
+            st.session_state["spf_grid_ver"] += 1
+            st.rerun()
+
+        grid_df = st.session_state["spf_excel_grid"].copy()
+        for r_i in range(len(grid_df)):
+            if not str(grid_df.at[r_i, "Plant"]).strip():
+                grid_df.at[r_i, "Plant"] = default_plant
+            if def_mat_type and not str(grid_df.at[r_i, "Material Type"]).strip():
+                grid_df.at[r_i, "Material Type"] = def_mat_type.strip().upper()
+            if def_cert and not str(grid_df.at[r_i, "Certificate"]).strip():
+                grid_df.at[r_i, "Certificate"] = def_cert.strip()
+
+        mat_type_grid_cfg = (
+            st.column_config.SelectboxColumn("Material Type", options=[""] + mg_codes, width="small")
+            if mg_codes
+            else st.column_config.TextColumn("Material Type", width="small")
+        )
+
+        edited_grid = st.data_editor(
+            grid_df,
+            key=f"spf_excel_editor_{st.session_state['spf_grid_ver']}",
+            use_container_width=True,
+            num_rows="dynamic",
+            height=430,
+            column_order=[
+                "Plant",
+                "Part / Category",
+                "Short Description",
+                "Long Description",
+                "Catatan AI",
+                "UoM",
+                "Criticality",
+                "Qty Per Eqpt",
+                "Qty Total",
+                "Reorder Level",
+                "Max Level",
+                "Est. Unit Price (IDR)",
+                "Material Type",
+                "Val. Class",
+                "Certificate",
+                "Lead Time",
+                "Material Code",
+            ],
+            disabled=["Catatan AI"],
+            column_config={
+                "Plant": st.column_config.TextColumn("Plant", width="small"),
+                "Part / Category": st.column_config.TextColumn("Part / Model No.", width="small"),
+                "Short Description": st.column_config.TextColumn("Short Description (Input / AI)", width="medium"),
+                "Long Description": st.column_config.TextColumn("Long Description (Input / AI)", width="large"),
+                "Catatan AI": st.column_config.TextColumn("Catatan AI", width="medium"),
+                "UoM": st.column_config.SelectboxColumn("UoM", options=["EA", "SET", "PC", "M", "L", "KG", "LOT"], width="small"),
+                "Criticality": st.column_config.SelectboxColumn("Crit (D/E/V)", options=CRIT_OPTIONS, width="small"),
+                "Qty Per Eqpt": st.column_config.TextColumn("Qty/Eqpt", width="small"),
+                "Qty Total": st.column_config.TextColumn("Qty Tot", width="small"),
+                "Reorder Level": st.column_config.TextColumn("ROP", width="small"),
+                "Max Level": st.column_config.TextColumn("Max", width="small"),
+                "Est. Unit Price (IDR)": st.column_config.TextColumn("Price (IDR)", width="small"),
+                "Material Type": mat_type_grid_cfg,
+                "Val. Class": st.column_config.SelectboxColumn("Val. Class", options=VAL_CLASS_CODES, width="small"),
+                "Certificate": st.column_config.TextColumn("Certificate", width="small"),
+                "Lead Time": st.column_config.TextColumn("Lead Time", width="small"),
+                "Material Code": st.column_config.TextColumn("Mat. Code", width="small"),
+            },
+        ).fillna("")
+
+        if "_ai_sig" not in edited_grid.columns:
+            edited_grid["_ai_sig"] = ""
+
+        pending_indices = []
+        for idx_g, r_g in edited_grid.iterrows():
+            s_val = str(r_g.get("Short Description", "")).strip()
+            l_val = str(r_g.get("Long Description", "")).strip()
+            p_val = str(r_g.get("Part / Category", "")).strip()
+            if not s_val and not l_val:
+                continue
+            sig_now = f"{s_val}||{l_val}||{p_val}"
+            sig_prev = str(r_g.get("_ai_sig", "")).strip()
+            if run_ai_btn or (auto_ai_grid and sig_now != sig_prev):
+                pending_indices.append(idx_g)
+
+        if pending_indices and use_ai and api_key:
+            eq_ctx = f"{spf_eqpt} | {spf_model} | Mfr: {spf_mfr}"
+            with st.spinner(f"🤖 AI menyusun rekomendasi standar untuk {len(pending_indices)} item..."):
+                try:
+                    batch_payload = [
+                        {
+                            "row_index": int(idx_g),
+                            "part_no": str(edited_grid.at[idx_g, "Part / Category"]).strip(),
+                            "short": str(edited_grid.at[idx_g, "Short Description"]).strip(),
+                            "long": str(edited_grid.at[idx_g, "Long Description"]).strip(),
+                        }
+                        for idx_g in pending_indices
+                    ]
+                    batch_res = core.recommend_spf_batch(
+                        api_key=api_key,
+                        model=model,
+                        items=batch_payload,
+                        eq_info=eq_ctx,
+                    )
+                    for idx_g in pending_indices:
+                        key_i = int(idx_g)
+                        if key_i in batch_res:
+                            new_s, new_l, note_ai = batch_res[key_i]
+                            p_in = str(edited_grid.at[idx_g, "Part / Category"]).strip()
+                            edited_grid.at[idx_g, "Short Description"] = new_s
+                            edited_grid.at[idx_g, "Long Description"] = new_l
+                            edited_grid.at[idx_g, "Catatan AI"] = note_ai
+                            edited_grid.at[idx_g, "_ai_sig"] = f"{new_s}||{new_l}||{p_in}"
+                    st.session_state["spf_excel_grid"] = edited_grid
+                    st.session_state["spf_grid_ver"] += 1
+                    st.rerun()
+                except Exception as err:
+                    st.error(f"Gagal memanggil Gemini: {err}")
+        else:
+            st.session_state["spf_excel_grid"] = edited_grid
+
+        item_no = 1
+        for _, r_g in st.session_state["spf_excel_grid"].iterrows():
+            s_txt = str(r_g.get("Short Description", "")).strip()
+            l_txt = str(r_g.get("Long Description", "")).strip()
+            if not s_txt and not l_txt:
+                continue
+            short_40 = core.make_short_40(s_txt, l_txt, limit=40)
+            max_lvl = str(r_g.get("Max Level", "2")).strip() or "2"
+            spf_base_rows.append({
+                "No.": item_no,
+                "Plant": str(r_g.get("Plant", default_plant)).strip() or default_plant,
+                "LEN": len(short_40),
+                "Short Description": short_40,
+                "Long Description": l_txt or s_txt,
+                "Criticality": str(r_g.get("Criticality", "D")).strip().upper() or "D",
+                "Part / Category": str(r_g.get("Part / Category", "")).strip(),
+                "UoM": str(r_g.get("UoM", "EA")).strip().upper() or "EA",
+                "Qty Per Eqpt": str(r_g.get("Qty Per Eqpt", "1")).strip() or "1",
+                "Qty Total": str(r_g.get("Qty Total", "1")).strip() or "1",
+                "Est. Annual Usage": "0",
+                "Reorder Level": str(r_g.get("Reorder Level", "1")).strip() or "1",
+                "Max Level": max_lvl,
+                "Initial Order Qty": max_lvl,
+                "Est. Unit Price (IDR)": str(r_g.get("Est. Unit Price (IDR)", "0")).strip() or "0",
+                "Material Type": str(r_g.get("Material Type", def_mat_type)).strip().upper(),
+                "Val. Class": str(r_g.get("Val. Class", "4200")).strip() or "4200",
+                "Certificate": str(r_g.get("Certificate", def_cert)).strip() or def_cert.strip(),
+                "Lead Time": str(r_g.get("Lead Time", "6 WEEK")).strip() or "6 WEEK",
+                "Material Code": str(r_g.get("Material Code", "")).strip(),
+            })
+            item_no += 1
+
+    # --- OPSI 4: INPUT MANUAL FORM SATUAN + REKOMENDASI AI OTOMATIS ---
     else:
         st.markdown("---")
         col_in, col_ai = st.columns([1.15, 0.85], gap="large")
@@ -869,7 +1082,6 @@ elif selected_menu == MENU_LIST[3]:
             if st.session_state.get("spf_form_err"):
                 st.warning(st.session_state["spf_form_err"])
 
-        # Auto-Trigger AI saat Short/Long Description berubah
         now_query = (
             st.session_state["spf_in_short"].strip(),
             st.session_state["spf_in_long"].strip(),
